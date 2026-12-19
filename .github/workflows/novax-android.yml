@@ -1,0 +1,67 @@
+name: novax-android-apk
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [novax-android.zip]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Zip'i aç (repo kökündeki novax-android.zip)
+        run: |
+          unzip -q -o novax-android.zip
+          ls novax-android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      # Secrets varsa kalıcı anahtarını kullanır; yoksa her çalıştırmada yeni anahtar üretir.
+      - name: Keystore hazırla
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KS_KEYPASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/novax.jks"
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$KS"
+            PASS="$KS_PASS"; ALIAS="$KS_ALIAS"; KPASS="${KS_KEYPASS:-$KS_PASS}"
+          else
+            echo "::warning::Secrets yok: geçici anahtar üretildi. Güncelleme için KEYSTORE_* secret'larını ekle."
+            PASS=$(openssl rand -hex 12); ALIAS=novax; KPASS="$PASS"
+            keytool -genkeypair -keystore "$KS" -storepass "$PASS" -keypass "$KPASS" -alias "$ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Novax AI, O=Serhat Kaplan, C=TR"
+          fi
+          echo "::add-mask::$PASS"; echo "::add-mask::$KPASS"
+          {
+            echo "KEYSTORE_PATH=$KS"; echo "KEYSTORE_PASSWORD=$PASS"
+            echo "KEY_ALIAS=$ALIAS"; echo "KEY_PASSWORD=$KPASS"
+            echo "VERSION_CODE=${{ github.run_number }}"
+          } >> "$GITHUB_ENV"
+
+      - name: İmzalı release APK derle
+        run: gradle -p novax-android --no-daemon assembleRelease
+
+      - name: İmzayı doğrula
+        run: |
+          APK=$(ls novax-android/app/build/outputs/apk/release/*.apk | head -1)
+          "$ANDROID_HOME"/build-tools/*/apksigner verify --print-certs "$APK" | head -3
+          cp "$APK" NovaxAI-signed.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NovaxAI-signed-apk
+          path: NovaxAI-signed.apk
